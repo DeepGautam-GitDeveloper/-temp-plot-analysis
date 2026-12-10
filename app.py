@@ -24,14 +24,11 @@ HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 Chrome/120 Safari/537.36"
     ),
-    "Accept": "text/html,text/plain,*/*"
+    "Accept": "text/plain,text/html,*/*"
 }
 
 logging.basicConfig(level=logging.INFO)
 
-# Configure CORS for your deployed frontend.
-# Replace "*" with your Hugging Face Space origin
-# when you want to restrict browser access.
 CORS(
     app,
     resources={
@@ -50,10 +47,11 @@ request_lock = Lock()
 
 @app.route("/")
 def home():
+
     return jsonify({
         "success": True,
         "service": "Desire Upper Air API",
-        "version": "2.0",
+        "version": "3.0",
         "status": "running"
     })
 
@@ -64,6 +62,7 @@ def home():
 
 @app.route("/api/health")
 def health():
+
     return jsonify({
         "success": True,
         "status": "OK",
@@ -75,39 +74,74 @@ def health():
     })
 
 
+# ---------------------------------------
+# UTC DATE/TIME PARSER
+# ---------------------------------------
 
-def parse_utc(date_value, hour_value):
+def parse_utc(date_value, time_value):
 
     try:
-        hour = int(hour_value)
+
+        parsed_date = datetime.strptime(
+            date_value,
+            "%Y-%m-%d"
+        )
+
+        # Accept HH:MM and HH formats.
+        if ":" in time_value:
+
+            parsed_time = datetime.strptime(
+                time_value,
+                "%H:%M"
+            )
+
+            hour = parsed_time.hour
+            minute = parsed_time.minute
+
+        else:
+
+            hour = int(time_value)
+            minute = 0
 
         if not 0 <= hour <= 23:
             return None
 
-        return datetime.strptime(
-            date_value,
-            "%Y-%m-%d"
-        ).replace(
+        if not 0 <= minute <= 59:
+            return None
+
+        return parsed_date.replace(
             hour=hour,
-            minute=0,
+            minute=minute,
             second=0,
             tzinfo=timezone.utc
         )
 
     except (ValueError, TypeError):
+
         return None
 
 
 # ---------------------------------------
-# BULLETIN TYPE VALIDATION
+# BULLETIN VALIDATION
 # ---------------------------------------
 
 def bulletin_codes(obs_type):
 
     if obs_type == "TEMP":
-        return ("TTAA", "TTBB", "TTCC", "TTDD")
 
-    return ("PPAA", "PPBB", "PPCC", "PPDD")
+        return (
+            "TTAA",
+            "TTBB",
+            "TTCC",
+            "TTDD"
+        )
+
+    return (
+        "PPAA",
+        "PPBB",
+        "PPCC",
+        "PPDD"
+    )
 
 
 # ---------------------------------------
@@ -117,6 +151,7 @@ def bulletin_codes(obs_type):
 def fetch_ogimet(session, start, end):
 
     reports = []
+
     current = start
 
     while current <= end:
@@ -132,6 +167,7 @@ def fetch_ogimet(session, start, end):
         )
 
         params = {
+
             "lang": "en",
             "estado": "India",
             "tipo": "ALL",
@@ -171,8 +207,6 @@ def fetch_ogimet(session, start, end):
 # REPORT EXTRACTION
 # ---------------------------------------
 
-
-            
 def extract_station_reports(raw, station, obs_type):
 
     lines = raw.splitlines()
@@ -180,17 +214,22 @@ def extract_station_reports(raw, station, obs_type):
     codes = bulletin_codes(obs_type)
 
     reports = []
+
     current_header = None
     current_bulletins = []
 
-    station_pattern = re.compile(
-        r"\b" + re.escape(station) + r"\b"
-    )
+    # Accept bulletin headings with or without
+    # a 12-digit prefix.
 
     bulletin_pattern = re.compile(
-        r"^\s*\d{12}\s+"
+        r"^\s*(?:\d{12}\s+)?"
         r"(TTAA|TTBB|TTCC|TTDD|PPAA|PPBB|PPCC|PPDD)"
-        r"\s+(\d{5})\b"
+        r"\b",
+        re.IGNORECASE
+    )
+
+    station_pattern = re.compile(
+        r"\b" + re.escape(station) + r"\b"
     )
 
     def save_report():
@@ -198,54 +237,97 @@ def extract_station_reports(raw, station, obs_type):
         if current_header and current_bulletins:
 
             reports.append({
+
                 "header": current_header,
+
                 "bulletins": list(current_bulletins),
+
                 "raw": "\n".join(
                     [current_header] + current_bulletins
                 )
+
             })
 
     for line in lines:
 
-        match = bulletin_pattern.match(line)
+        stripped = line.strip()
 
-        if match:
+        if not stripped:
+            continue
 
-            bulletin_code = match.group(1)
-            bulletin_station = match.group(2)
+        # Detect station header.
 
-            if bulletin_station != station:
-                save_report()
-                current_header = None
-                current_bulletins = []
-                continue
+        station_header = re.search(
+            r"(?i)\b(?:TEMP/PILOT|TEMP|PILOT)\s+from\s+"
+            + re.escape(station)
+            + r"\b",
+            stripped
+        )
 
-            if bulletin_code not in codes:
-                continue
+        if station_header:
 
-            if current_header is None:
-                current_header = "Station " + station
+            save_report()
 
-            current_bulletins.append(line.strip())
+            current_header = stripped
+            current_bulletins = []
+
+            continue
+
+        # Detect new station header.
+
+        another_header = re.search(
+            r"(?i)\b(?:TEMP/PILOT|TEMP|PILOT)\s+from\s+\d{5}\b",
+            stripped
+        )
+
+        if another_header:
+
+            save_report()
+
+            current_header = None
+            current_bulletins = []
+
+            continue
+
+        match = bulletin_pattern.match(stripped)
+
+        if not match:
+            continue
+
+        code = match.group(1).upper()
+
+        if code not in codes:
+            continue
+
+        # Bulletin must identify the requested station.
+        # Check the line and the nearby bulletin content.
+
+        if not station_pattern.search(stripped):
+
+            continue
+
+        if current_header is None:
+
+            current_header = "Station " + station
+
+        current_bulletins.append(stripped)
 
     save_report()
 
+    # Remove duplicate bulletins.
+
     cleaned = []
-    seen = set()
 
     for report in reports:
 
-        unique = []
-
-        for bulletin in report["bulletins"]:
-
-            if bulletin not in seen:
-                unique.append(bulletin)
-                seen.add(bulletin)
+        unique = list(dict.fromkeys(
+            report["bulletins"]
+        ))
 
         if unique:
 
             report["bulletins"] = unique
+
             report["raw"] = "\n".join(
                 [report["header"]] + unique
             )
@@ -253,8 +335,6 @@ def extract_station_reports(raw, station, obs_type):
             cleaned.append(report)
 
     return cleaned
-
-
 
 
 # ---------------------------------------
@@ -265,9 +345,6 @@ def observation_time(report):
 
     text = report.get("raw", "")
 
-    # WMO bulletin heading: YYGGiw
-    # This is a day/hour indicator, not a full timestamp.
-
     match = re.search(
         r"\b(\d{2})(\d{2})\d\b",
         text
@@ -275,12 +352,12 @@ def observation_time(report):
 
     if match:
 
-        day = int(match.group(1))
-        hour = int(match.group(2))
-
         return {
-            "day": day,
-            "hour": hour
+
+            "day": int(match.group(1)),
+
+            "hour": int(match.group(2))
+
         }
 
     return None
@@ -294,6 +371,7 @@ def observation_time(report):
     "/api/ogimet-sounding",
     methods=["GET"]
 )
+
 def ogimet_sounding():
 
     station = request.args.get(
@@ -320,7 +398,7 @@ def ogimet_sounding():
         "to_time", "23:00"
     ).strip()
 
-    # Station validation
+    # Station validation.
 
     if not re.fullmatch(r"\d{5}", station):
 
@@ -329,7 +407,7 @@ def ogimet_sounding():
             "error": "Invalid 5-digit WMO station number"
         }), 400
 
-    # Type validation
+    # Type validation.
 
     if obs_type not in ("TEMP", "PILOT"):
 
@@ -338,16 +416,23 @@ def ogimet_sounding():
             "error": "Type must be TEMP or PILOT"
         }), 400
 
-    # Date validation
+    # Date/time validation.
 
-    start = parse_utc(from_date, from_time)
-    end = parse_utc(to_date, to_time)
+    start = parse_utc(
+        from_date,
+        from_time
+    )
+
+    end = parse_utc(
+        to_date,
+        to_time
+    )
 
     if start is None or end is None:
 
         return jsonify({
             "success": False,
-            "error": "Invalid UTC date/time"
+            "error": "Invalid UTC date/time. Use YYYY-MM-DD and HH:MM."
         }), 400
 
     if start > end:
@@ -366,8 +451,6 @@ def ogimet_sounding():
             "error": "Maximum observation range is 31 days"
         }), 400
 
-    # Do not request future observations.
-
     now = datetime.now(timezone.utc)
 
     if end > now:
@@ -377,7 +460,9 @@ def ogimet_sounding():
             "error": "Future observation time is not allowed"
         }), 400
 
-    # Fetch reports
+    # -----------------------------------
+    # FETCH REPORTS
+    # -----------------------------------
 
     try:
 
@@ -396,10 +481,23 @@ def ogimet_sounding():
         if not raw.strip():
 
             return jsonify({
+
                 "success": False,
+
                 "error": "OGIMET returned empty response",
-                "station": station
+
+                "station": station,
+
+                "type": obs_type
+
             }), 404
+
+        app.logger.info(
+            "OGIMET response received: %s characters",
+            len(raw)
+        )
+
+        # Extract reports.
 
         reports = extract_station_reports(
             raw,
@@ -409,20 +507,35 @@ def ogimet_sounding():
 
         if not reports:
 
+            app.logger.warning(
+                "No matching reports. Station=%s Type=%s",
+                station,
+                obs_type
+            )
+
             return jsonify({
+
                 "success": False,
+
                 "error": "No matching sounding bulletins found",
+
                 "station": station,
+
                 "type": obs_type,
-                "raw": raw[:10000]
+
+                "from_date": from_date,
+
+                "to_date": to_date,
+
+                "raw": raw[:15000],
+
+                "response_length": len(raw)
+
             }), 404
 
         # Limit response size.
 
         reports = reports[-MAX_REPORTS:]
-
-        # Latest report is not assumed to be the first
-        # report returned by the upstream service.
 
         latest = reports[-1]
 
@@ -430,6 +543,10 @@ def ogimet_sounding():
             report["raw"]
             for report in reports
         )
+
+        # -----------------------------------
+        # SUCCESS JSON RESPONSE
+        # -----------------------------------
 
         return jsonify({
 
@@ -443,15 +560,16 @@ def ogimet_sounding():
 
             "to_date": to_date,
 
-            "from_hour": from_time,
-"to_hour": to_time,
+            "from_time": from_time,
+
+            "to_time": to_time,
 
             "report_count": len(reports),
 
             "latest_report": latest["raw"],
 
-            "observation_time": (
-                observation_time(latest)
+            "observation_time": observation_time(
+                latest
             ),
 
             "reports": reports,
@@ -469,8 +587,11 @@ def ogimet_sounding():
         )
 
         return jsonify({
+
             "success": False,
+
             "error": "OGIMET request timed out"
+
         }), 504
 
     except requests.RequestException as e:
@@ -480,20 +601,27 @@ def ogimet_sounding():
         )
 
         return jsonify({
+
             "success": False,
+
             "error": "OGIMET connection failed",
+
             "details": str(e)
+
         }), 502
 
-    except Exception as e:
+    except Exception:
 
         app.logger.exception(
             "Unexpected OGIMET processing error"
         )
 
         return jsonify({
+
             "success": False,
+
             "error": "Unexpected server error"
+
         }), 500
 
 
@@ -504,8 +632,11 @@ def ogimet_sounding():
 if __name__ == "__main__":
 
     app.run(
+
         host="0.0.0.0",
+
         port=5000,
+
         debug=False
+
     )
-    
