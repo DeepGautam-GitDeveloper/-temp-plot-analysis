@@ -78,48 +78,31 @@ def health():
 # UTC DATE/TIME PARSER
 # ---------------------------------------
 
-def parse_utc(date_value, time_value):
-
+def parse_utc(date_value, hour_value):
     try:
+        date_value = str(date_value).strip()
+        hour_value = str(hour_value).strip()
 
-        parsed_date = datetime.strptime(
+        dt = datetime.strptime(
             date_value,
             "%Y-%m-%d"
         )
 
-        # Accept HH:MM and HH formats.
-        if ":" in time_value:
-
-            parsed_time = datetime.strptime(
-                time_value,
-                "%H:%M"
-            )
-
-            hour = parsed_time.hour
-            minute = parsed_time.minute
-
-        else:
-
-            hour = int(time_value)
-            minute = 0
+        hour = int(hour_value.split(":")[0])
 
         if not 0 <= hour <= 23:
             return None
 
-        if not 0 <= minute <= 59:
-            return None
-
-        return parsed_date.replace(
+        return dt.replace(
             hour=hour,
-            minute=minute,
+            minute=0,
             second=0,
             tzinfo=timezone.utc
         )
 
-    except (ValueError, TypeError):
-
+    except Exception as e:
+        app.logger.error("UTC PARSE ERROR: %s", str(e))
         return None
-
 
 # ---------------------------------------
 # BULLETIN VALIDATION
