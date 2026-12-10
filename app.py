@@ -171,12 +171,13 @@ def fetch_ogimet(session, start, end):
 # REPORT EXTRACTION
 # ---------------------------------------
 
+
+            
 def extract_station_reports(raw, station, obs_type):
 
     lines = raw.splitlines()
 
     codes = bulletin_codes(obs_type)
-
     code_pattern = "|".join(codes)
 
     header_pattern = re.compile(
@@ -188,7 +189,7 @@ def extract_station_reports(raw, station, obs_type):
     bulletin_pattern = re.compile(
         r"^\s*\d{12}\s+("
         + code_pattern
-        + r")\s+"
+        + r")\s+\d{5}\s+"
         + re.escape(station)
         + r"\b"
     )
@@ -196,11 +197,23 @@ def extract_station_reports(raw, station, obs_type):
     reports = []
     current_header = None
     current_bulletins = []
+    current_bulletin = None
+
+    def save_bulletin():
+        nonlocal current_bulletin
+
+        if current_bulletin:
+            current_bulletins.append(
+                "\n".join(current_bulletin)
+            )
+            current_bulletin = None
 
     def save_report():
+        nonlocal current_header, current_bulletins
+
+        save_bulletin()
 
         if current_header and current_bulletins:
-
             reports.append({
                 "header": current_header,
                 "bulletins": list(current_bulletins),
@@ -209,43 +222,40 @@ def extract_station_reports(raw, station, obs_type):
                 )
             })
 
+        current_header = None
+        current_bulletins = []
+
     for line in lines:
 
         if header_pattern.search(line):
-
             save_report()
-
             current_header = line.strip()
-            current_bulletins = []
-
             continue
 
         if not current_header:
             continue
 
-        # A new station header terminates the previous report.
         if re.search(
             r"(?i)\b(?:TEMP/PILOT|TEMP|PILOT)\s+from\s+\d{5}\b",
             line
         ):
             save_report()
-
-            current_header = None
-            current_bulletins = []
-
             continue
 
-        match = bulletin_pattern.match(line)
+        if bulletin_pattern.match(line):
+            save_bulletin()
+            current_bulletin = [line.strip()]
+            continue
 
-        if match:
+        if current_bulletin and line.strip():
+            current_bulletin.append(line.strip())
 
-            current_bulletins.append(line.strip())
+            if "==" in line:
+                save_bulletin()
 
     save_report()
 
-    # Remove duplicate bulletins within each observation.
     cleaned = []
-
     seen = set()
 
     for report in reports:
@@ -253,22 +263,22 @@ def extract_station_reports(raw, station, obs_type):
         unique = []
 
         for bulletin in report["bulletins"]:
+            key = (report["header"], bulletin)
 
-            if bulletin not in seen:
+            if key not in seen:
                 unique.append(bulletin)
-                seen.add(bulletin)
+                seen.add(key)
 
         if unique:
-
             report["bulletins"] = unique
-
             report["raw"] = "\n".join(
                 [report["header"]] + unique
             )
-
             cleaned.append(report)
 
     return cleaned
+
+
 
 
 # ---------------------------------------
