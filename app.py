@@ -1,25 +1,29 @@
 
 from flask import Flask, request, jsonify, send_from_directory
+from flask_cors import CORS
 import requests
 import re
 from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
 
 app = Flask(__name__)
+CORS(app, resources={r"/api/*": {"origins": "*"}})
 
 BASE_DIR = "."
+OGIMET_URL = "https://www.ogimet.com/display_sondc.php"
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; TEMPPlotAnalysis/1.0)"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+    "Accept": "text/html,text/plain,application/xhtml+xml"
 }
-
-OGIMET_URL = "https://www.ogimet.com/display_sondc.php"
 
 
 @app.route("/")
 def index():
-    return send_from_directory(BASE_DIR, "index.html")
+    return jsonify({
+        "status": "OK",
+        "service": "TEMP Plot OGIMET API"
+    })
 
 
 @app.route("/api/health")
@@ -30,32 +34,20 @@ def health():
     })
 
 
-@app.route("/api/station/<station_id>")
-def station_lookup(station_id):
-    if not re.fullmatch(r"\d{5}", station_id):
-        return jsonify({"error": "Enter a valid 5-digit WMO station number"}), 400
-
-    return jsonify({
-        "found": True,
-        "station_code": station_id,
-        "message": "Station number accepted. OGIMET report lookup is separate."
-    })
-
-
-def parse_utc(value):
+def parse_utc(date_value, time_value):
     try:
-        return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(
-            tzinfo=timezone.utc
-        )
+        return datetime.strptime(
+            date_value + " " + time_value,
+            "%Y-%m-%d %H:%M"
+        ).replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
         return None
 
 
-def fetch_ogimet(session, station, obs_type, start, end):
+def fetch_ogimet(session, start, end):
     reports = []
     current = start
 
-    # Search in bounded daily windows to avoid oversized requests.
     while current <= end:
         day_end = min(
             current.replace(hour=23, minute=59),
@@ -87,15 +79,42 @@ def fetch_ogimet(session, station, obs_type, start, end):
         )
         response.raise_for_status()
 
-        if response.url.startswith("https://www.ogimet.com/"):
-            reports.append(response.text)
-
+        reports.append(response.text)
         current = day_end + timedelta(minutes=1)
 
     return "\n".join(reports)
 
 
-@app.route("/api/ogimet-sounding")
+def extract_station_reports(raw, station):
+    blocks = re.split(
+        r"(?=(?:TTAA|TTBB|TTCC|TTDD|PPAA|PPBB|PPCC|PPDD))",
+        raw,
+        flags=re.IGNORECASE
+    )
+
+    matched = []
+
+    for block in blocks:
+        # Match the requested WMO station identifier in a bulletin header.
+        lines = block.splitlines()
+        header_match = False
+
+        for line in lines[:8]:
+            if re.search(
+                r"\b(?:US|UK|UU|XX|II|IN|WMO)?\s*" +
+                re.escape(station) + r"\b",
+                line
+            ):
+                header_match = True
+                break
+
+        if header_match:
+            matched.append(block.strip())
+
+    return matched
+
+
+@app.route("/api/ogimet-sounding", methods=["GET"])
 def ogimet_sounding():
 
     station = request.args.get("station", "").strip()
@@ -107,81 +126,78 @@ def ogimet_sounding():
     to_time = request.args.get("to_time", "23:00").strip()
 
     if not re.fullmatch(r"\d{5}", station):
-        return jsonify({"error": "Invalid 5-digit WMO station number"}), 400
+        return jsonify({
+            "error": "Invalid 5-digit WMO station number"
+        }), 400
 
     if obs_type not in ("TEMP", "PILOT"):
-        return jsonify({"error": "Invalid observation type"}), 400
+        return jsonify({
+            "error": "Observation type must be TEMP or PILOT"
+        }), 400
 
-    start = parse_utc(from_date + " " + from_time)
-    end = parse_utc(to_date + " " + to_time)
+    start = parse_utc(from_date, from_time)
+    end = parse_utc(to_date, to_time)
 
     if start is None or end is None:
-        return jsonify({"error": "Invalid From/To UTC date or time"}), 400
+        return jsonify({
+            "error": "Invalid From Date, From Time, To Date or To Time"
+        }), 400
 
     if start > end:
-        return jsonify({"error": "From date/time cannot be later than To date/time"}), 400
+        return jsonify({
+            "error": "From date/time cannot be later than To date/time"
+        }), 400
 
     if end - start > timedelta(days=31):
-        return jsonify({"error": "Maximum allowed date range is 31 days"}), 400
+        return jsonify({
+            "error": "Maximum date range is 31 days"
+        }), 400
 
     try:
         session = requests.Session()
         session.headers.update(HEADERS)
 
-        raw = fetch_ogimet(
-            session,
-            station,
-            obs_type,
-            start,
-            end
-        )
+        raw = fetch_ogimet(session, start, end)
 
         if not raw.strip():
             return jsonify({
-                "error": "OGIMET returned an empty response.",
-                "station": station,
-                "raw": ""
+                "error": "OGIMET returned an empty response",
+                "station": station
             }), 404
 
-        # Keep only reports that identify the requested station.
-        # Do not treat unrelated station reports as observations.
-        station_pattern = re.compile(
-            r"(?<!\d)" + re.escape(station) + r"(?!\d)"
-        )
+        reports = extract_station_reports(raw, station)
 
-        matching = []
-        for block in re.split(r"(?=(?:TTAA|TTBB|TTCC|TTDD|PPAA|PPBB))", raw):
-            if station_pattern.search(block):
-                matching.append(block.strip())
-
-        if not matching:
+        if not reports:
             return jsonify({
-                "error": "No report identifying the requested station was found in this OGIMET response.",
+                "error": "No matching station bulletin identified. Check the station number and date range.",
                 "station": station,
                 "type": obs_type,
-                "raw": raw[:100000],
+                "raw": raw[:30000],
                 "official_url": "https://www.ogimet.com/sond.phtml"
             }), 404
 
+        # Return only reports associated with the requested station.
+        # The client-side decoder must still validate the bulletin groups.
         return jsonify({
             "station": station,
             "type": obs_type,
             "from_utc": start.isoformat(),
             "to_utc": end.isoformat(),
-            "report_count": len(matching),
-            "raw": "\n\n".join(matching),
-            "message": "Matching station report text retrieved. Verify the TEMP/PILOT bulletin before decoding."
+            "report_count": len(reports),
+            "raw": "\n\n".join(reports),
+            "message": "Matching bulletin text retrieved; decoding must be verified."
         })
 
     except requests.RequestException as e:
+        app.logger.exception("OGIMET request failed")
         return jsonify({
             "error": "OGIMET connection failed: " + str(e)
         }), 502
 
     except Exception as e:
-        app.logger.exception("OGIMET processing failed")
+        app.logger.exception("Unexpected OGIMET error")
         return jsonify({
-            "error": "Unexpected server error: " + str(e)
+            "error": "Server processing error: " + str(e)
         }), 500
 
 
@@ -191,3 +207,4 @@ if __name__ == "__main__":
         port=5000,
         debug=False
     )
+    
