@@ -75,17 +75,24 @@ def health():
     })
 
 
-# ---------------------------------------
-# DATE VALIDATION
-# ---------------------------------------
 
-def parse_utc(date_value, time_value):
+def parse_utc(date_value, hour_value):
 
     try:
+        hour = int(hour_value)
+
+        if not 0 <= hour <= 23:
+            return None
+
         return datetime.strptime(
-            date_value + " " + time_value,
-            "%Y-%m-%d %H:%M"
-        ).replace(tzinfo=timezone.utc)
+            date_value,
+            "%Y-%m-%d"
+        ).replace(
+            hour=hour,
+            minute=0,
+            second=0,
+            tzinfo=timezone.utc
+        )
 
     except (ValueError, TypeError):
         return None
@@ -450,9 +457,8 @@ def ogimet_sounding():
 
             "to_date": to_date,
 
-            "from_time": from_time,
-
-            "to_time": to_time,
+            "from_hour": from_time,
+"to_hour": to_time,
 
             "report_count": len(reports),
 
