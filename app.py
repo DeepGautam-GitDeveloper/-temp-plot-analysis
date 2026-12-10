@@ -178,42 +178,25 @@ def extract_station_reports(raw, station, obs_type):
     lines = raw.splitlines()
 
     codes = bulletin_codes(obs_type)
-    code_pattern = "|".join(codes)
-
-    header_pattern = re.compile(
-        r"(?i)\b(?:TEMP/PILOT|TEMP|PILOT)\s+from\s+"
-        + re.escape(station)
-        + r"\b"
-    )
-
-    bulletin_pattern = re.compile(
-        r"^\s*\d{12}\s+("
-        + code_pattern
-        + r")\s+\d{5}\s+"
-        + re.escape(station)
-        + r"\b"
-    )
 
     reports = []
     current_header = None
     current_bulletins = []
-    current_bulletin = None
 
-    def save_bulletin():
-        nonlocal current_bulletin
+    station_pattern = re.compile(
+        r"\b" + re.escape(station) + r"\b"
+    )
 
-        if current_bulletin:
-            current_bulletins.append(
-                "\n".join(current_bulletin)
-            )
-            current_bulletin = None
+    bulletin_pattern = re.compile(
+        r"^\s*\d{12}\s+"
+        r"(TTAA|TTBB|TTCC|TTDD|PPAA|PPBB|PPCC|PPDD)"
+        r"\s+(\d{5})\b"
+    )
 
     def save_report():
-        nonlocal current_header, current_bulletins
-
-        save_bulletin()
 
         if current_header and current_bulletins:
+
             reports.append({
                 "header": current_header,
                 "bulletins": list(current_bulletins),
@@ -222,36 +205,28 @@ def extract_station_reports(raw, station, obs_type):
                 )
             })
 
-        current_header = None
-        current_bulletins = []
-
     for line in lines:
 
-        if header_pattern.search(line):
-            save_report()
-            current_header = line.strip()
-            continue
+        match = bulletin_pattern.match(line)
 
-        if not current_header:
-            continue
+        if match:
 
-        if re.search(
-            r"(?i)\b(?:TEMP/PILOT|TEMP|PILOT)\s+from\s+\d{5}\b",
-            line
-        ):
-            save_report()
-            continue
+            bulletin_code = match.group(1)
+            bulletin_station = match.group(2)
 
-        if bulletin_pattern.match(line):
-            save_bulletin()
-            current_bulletin = [line.strip()]
-            continue
+            if bulletin_station != station:
+                save_report()
+                current_header = None
+                current_bulletins = []
+                continue
 
-        if current_bulletin and line.strip():
-            current_bulletin.append(line.strip())
+            if bulletin_code not in codes:
+                continue
 
-            if "==" in line:
-                save_bulletin()
+            if current_header is None:
+                current_header = "Station " + station
+
+            current_bulletins.append(line.strip())
 
     save_report()
 
@@ -263,17 +238,18 @@ def extract_station_reports(raw, station, obs_type):
         unique = []
 
         for bulletin in report["bulletins"]:
-            key = (report["header"], bulletin)
 
-            if key not in seen:
+            if bulletin not in seen:
                 unique.append(bulletin)
-                seen.add(key)
+                seen.add(bulletin)
 
         if unique:
+
             report["bulletins"] = unique
             report["raw"] = "\n".join(
                 [report["header"]] + unique
             )
+
             cleaned.append(report)
 
     return cleaned
