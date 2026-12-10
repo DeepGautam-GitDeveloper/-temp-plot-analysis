@@ -87,34 +87,35 @@ def fetch_ogimet(session, station, start, end):
     return "\n".join(reports)
 
 
+
 def extract_station_reports(raw, station):
-    blocks = re.split(
-        r"(?=(?:TTAA|TTBB|TTCC|TTDD|PPAA|PPBB|PPCC|PPDD))",
-        raw,
-        flags=re.IGNORECASE
+    reports = []
+
+    header_pattern = re.compile(
+        r"TEMP/PILOT\s+from\s+" + re.escape(station) +
+        r"\b.*?(?=TEMP/PILOT\s+from\s+\d{5}\b|\Z)",
+        re.IGNORECASE | re.DOTALL
     )
 
-    matched = []
+    matches = header_pattern.findall(raw)
 
-    for block in blocks:
-        # Match the requested WMO station identifier in a bulletin header.
-        lines = block.splitlines()
-        header_match = False
+    for report in matches:
+        bulletin_pattern = re.compile(
+            r"(\d{12}\s+TT(?:AA|BB|CC|DD)\s+\d{5}\s+" +
+            re.escape(station) +
+            r"\b.*?==)",
+            re.IGNORECASE | re.DOTALL
+        )
 
-        for line in lines[:8]:
-            if re.search(
-                r"\b(?:US|UK|UU|XX|II|IN|WMO)?\s*" +
-                re.escape(station) + r"\b",
-                line
-            ):
-                header_match = True
-                break
+        bulletins = bulletin_pattern.findall(report)
 
-        if header_match:
-            matched.append(block.strip())
+        if bulletins:
+            reports.append(
+                report.splitlines()[0] + "\n" +
+                "\n".join(bulletins)
+            )
 
-    return matched
-
+    return reports
 
 @app.route("/api/ogimet-sounding", methods=["GET"])
 def ogimet_sounding():
