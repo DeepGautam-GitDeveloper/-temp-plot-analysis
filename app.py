@@ -44,7 +44,7 @@ def parse_utc(date_value, time_value):
         return None
 
 
-def fetch_ogimet(session, start, end):
+def fetch_ogimet(session, station, start, end):
     reports = []
     current = start
 
@@ -77,9 +77,11 @@ def fetch_ogimet(session, start, end):
             params=params,
             timeout=45
         )
+
         response.raise_for_status()
 
         reports.append(response.text)
+
         current = day_end + timedelta(minutes=1)
 
     return "\n".join(reports)
@@ -157,7 +159,7 @@ def ogimet_sounding():
         session = requests.Session()
         session.headers.update(HEADERS)
 
-        raw = fetch_ogimet(session, start, end)
+        raw = fetch_ogimet(session, station, start, end)
 
         if not raw.strip():
             return jsonify({
